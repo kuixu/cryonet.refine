@@ -360,7 +360,9 @@ def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_roo
         coords_geo, seq_idx, res_mask, atom_mask_geo = adapter.convert(predicted_coords, feats)
         loss_dict , time_loss_dict = wrapper.compute(crop_idx, coords_geo, seq_idx,  atom_mask_geo, weights, output_path)
 
-    if weights.get("bond", 0.0) or weights.get("angle", 0.0) > 0.0:
+    bonded_geometry_enabled = bool(weights.get("bond", 0.0) or weights.get("angle", 0.0) > 0.0)
+    planarity_enabled = weights.get("planarity", 0.0) > 0.0
+    if bonded_geometry_enabled or planarity_enabled:
         bond_angle_start_time = time.time()
 
         model_coord = predicted_coords[0]  # Take first model
@@ -375,16 +377,18 @@ def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_roo
             gm = wrapper.GeoMetric 
         cache_key = f"{record_id}_crop{crop_idx}"
 
-        result = gm.compute_bond_angle_rmsd_from_pdb(output_path, pred_coords_unpad_tensor, cache_key=cache_key)
-        bond_rmsd = result["bond_rmsd"]
-        angle_rmsd = result["angle_rmsd"]
-        nonbonded_loss = result["nonbonded_loss"]
-        loss_dict["nonbonded"] = nonbonded_loss
-
+        geometry_options = {"include_planarity": True} if planarity_enabled else {}
+        result = gm.compute_bond_angle_rmsd_from_pdb(
+            output_path, pred_coords_unpad_tensor, cache_key=cache_key, **geometry_options
+        )
+        if bonded_geometry_enabled:
+            loss_dict["nonbonded"] = result["nonbonded_loss"]
         if weights.get("bond", 0.0) > 0.0:
-            loss_dict["bond"] = bond_rmsd
+            loss_dict["bond"] = result["bond_rmsd"]
         if weights.get("angle", 0.0) > 0.0:
-            loss_dict["angle"] = angle_rmsd
+            loss_dict["angle"] = result["angle_rmsd"]
+        if planarity_enabled:
+            loss_dict["planarity"] = result["planarity_loss"]
         bond_angle_end_time = time.time()
         time_loss_dict["bond_angle"] = bond_angle_end_time - bond_angle_start_time
     else:
@@ -506,6 +510,7 @@ def refine_loss(
         cbeta_w = float(weights.get("cbeta", geom_weight))
         bond_w = float(weights.get("bond", geom_weight))
         angle_w = float(weights.get("angle", geom_weight))
+        planarity_w = float(weights.get("planarity", 0.0))
         ramaz_w = float(weights.get("ramaz", geom_weight))
         nonbonded_w = float(weights.get("nonbonded", geom_weight))
         clash_w = float(weights.get("clash", geom_weight))
@@ -517,6 +522,7 @@ def refine_loss(
             + cbeta_w * geo_losses.get("cbeta", torch.zeros((), device=device))
             + bond_w * geo_losses.get("bond", torch.zeros((), device=device))
             + angle_w * geo_losses.get("angle", torch.zeros((), device=device))
+            + planarity_w * geo_losses.get("planarity", torch.zeros((), device=device))
             + ramaz_w * geo_losses.get("ramaz", torch.zeros((), device=device))
             + nonbonded_w * geo_losses.get("nonbonded", torch.zeros((), device=device))
             + clash_w * geo_losses.get("clash", torch.zeros((), device=device))

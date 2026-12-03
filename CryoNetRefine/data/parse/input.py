@@ -49,6 +49,7 @@ class RefineArgs:
         "rotamer": 500.0,
         "bond": 50,
         "angle": 0.25,
+        "planarity": 2000.0,
         "cbeta": 1.0,
         "ramaz": 0.1,
         "clash": 0.01,

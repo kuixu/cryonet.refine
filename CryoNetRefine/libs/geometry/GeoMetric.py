@@ -1055,7 +1055,7 @@ class GeoMetric:
 
 
     @staticmethod
-    def _zero_bond_angle_losses(pred_coords_unpad_tensor: torch.Tensor) -> Dict[str, torch.Tensor]:
+    def _zero_bond_angle_losses(pred_coords_unpad_tensor: torch.Tensor, include_planarity: bool = False) -> Dict[str, torch.Tensor]:
         def zero():
             return torch.tensor(
                 0.0,
@@ -1064,13 +1064,19 @@ class GeoMetric:
                 requires_grad=True,
             )
 
-        return {
+        losses = {
             "bond_rmsd": zero(),
             "angle_rmsd": zero(),
             "nonbonded_loss": zero(),
         }
+        if include_planarity:
+            losses["planarity_loss"] = zero()
+        return losses
 
-    def compute_bond_angle_rmsd_from_pdb(self, pdb_path: str, pred_coords_unpad_tensor: torch.Tensor, cache_key: str = None) -> Dict[str, torch.Tensor]:
+    def compute_bond_angle_rmsd_from_pdb(
+        self, pdb_path: str, pred_coords_unpad_tensor: torch.Tensor,
+        cache_key: str = None, *, include_planarity: bool = False,
+    ) -> Dict[str, torch.Tensor]:
         """
         Read coordinates from a PDB file and use mmtbx proxies to compute differentiable geometric RMSD.
         Args:
@@ -1078,14 +1084,16 @@ class GeoMetric:
             pred_coords_unpad_tensor: Predicted coordinates tensor (N_atoms, 3).
             cache_key: Cache key (optional), used to identify structural topology. If not provided, defaults to pdb_path + num_atoms.
             
+            include_planarity: Include the mean squared deviation of CCTBX plane groups.
+
         Returns:
-            A dictionary containing bond_rmsd and angle_rmsd, all as differentiable tensors.
+            Differentiable bond, angle and nonbonded losses, with optional planarity loss.
         """
         if cache_key is None:
             cache_key = f"{pdb_path}_{pred_coords_unpad_tensor.shape[0]}"
 
         if cache_key in self._rmsd_failed_cache_keys:
-            return self._zero_bond_angle_losses(pred_coords_unpad_tensor)
+            return self._zero_bond_angle_losses(pred_coords_unpad_tensor, include_planarity)
         
         cache_valid = (
             self._rmsd_cache_key == cache_key and 
@@ -1276,6 +1284,15 @@ class GeoMetric:
                 self._angle_k_cpu = torch.tensor(angle_k, dtype=torch.long)
                 self._angle_ideal_cpu = torch.tensor(angle_ideal, dtype=torch.float64)
 
+                # Group by atom count to evaluate the fitted planes in batches.
+                planes_by_size = {}
+                for proxy in grm.planarity_proxies or ():
+                    indices = tuple(proxy.i_seqs)
+                    planes_by_size.setdefault(len(indices), []).append(indices)
+                self._planes_cpu = tuple(
+                    torch.tensor(indices, dtype=torch.long) for indices in planes_by_size.values()
+                )
+
                 # ================
                 # 🚀 Nonbonded proxies (repulsion)
                 # ================
@@ -1312,7 +1329,7 @@ class GeoMetric:
                 import traceback
                 traceback.print_exc()
                 self._rmsd_failed_cache_keys.add(cache_key)
-                return self._zero_bond_angle_losses(pred_coords_unpad_tensor)
+                return self._zero_bond_angle_losses(pred_coords_unpad_tensor, include_planarity)
         else:
             # 🚀 Use cache
             grm = self._rmsd_grm_cache
@@ -1415,8 +1432,28 @@ class GeoMetric:
         else:
             nonbonded_loss = torch.tensor(0.0, dtype=torch.float64, device=device, requires_grad=True)
         # print(f"Bond RMSD: {bond_rmsd}, Angle RMSD: {angle_rmsd}, Time: {time.time() - start_time:.4f} seconds")
-        return {
+        losses = {
             "bond_rmsd": bond_rmsd,
             "angle_rmsd": angle_rmsd,
             "nonbonded_loss": nonbonded_loss,
         }
+        if include_planarity:
+            if "planes" not in device_tensors:
+                device_tensors["planes"] = tuple(indices.to(device) for indices in self._planes_cpu)
+            losses["planarity_loss"] = self._planarity_loss(
+                pred_coords_aligned_f64, device_tensors["planes"]
+            )
+        return losses
+
+    @staticmethod
+    def _planarity_loss(coords: torch.Tensor, plane_groups: tuple) -> torch.Tensor:
+        if not plane_groups:
+            return coords.sum() * 0
+        squared_errors = []
+        for indices in plane_groups:
+            points = coords[indices]
+            centered = points - points.mean(dim=-2, keepdim=True)
+            covariance = centered.transpose(-1, -2) @ centered / indices.shape[-1]
+            # Minimum covariance eigenvalue is the mean squared plane distance.
+            squared_errors.append(torch.linalg.eigvalsh(covariance)[:, 0].clamp_min(0))
+        return torch.cat(squared_errors).mean()

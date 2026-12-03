@@ -322,6 +322,8 @@ def report_restraint_deviation(
 @click.option("--rotamer", type=float, help="Weight for rotamer loss", default=500.0)
 @click.option("--bond", type=float, help="Weight for bond loss", default=50)
 @click.option("--angle", type=float, help="Weight for angle loss", default=0.25)
+@click.option("--planarity", type=click.FloatRange(min=0.0), default=2000.0, show_default=True,
+              help="Weight for CCTBX plane-group loss (0 disables it).")
 @click.option("--restraints_file", type=click.Path(exists=True), help="User bond/angle restraints file (.json/.yaml)", default=None)
 @click.option("--use_user_restraints/--no-use_user_restraints", is_flag=True, help="Enable explicit user bond/angle restraints", default=False)
 @click.option("--user_bond", type=float, help="Weight for user bond restraint loss", default=1.0)
@@ -418,7 +420,8 @@ def refine(
     nucleic_secondary_structure_restraints: bool = False,
     secondary_structure_mode: str = "auto",
     secondary_structure_include_single_strands: bool = False,
-    num_workers: int = 0
+    num_workers: int = 0,
+    planarity: float = 2000.0,
 ) -> None:
     """Run structure refinement with Boltz.""" 
     start_time = time.time()
@@ -510,6 +513,7 @@ def refine(
     refine_args.weight_dict["rotamer"] = rotamer
     refine_args.weight_dict["bond"] = bond
     refine_args.weight_dict["angle"] = angle
+    refine_args.weight_dict["planarity"] = planarity
     refine_args.weight_dict["user_bond"] = user_bond
     refine_args.weight_dict["user_angle"] = user_angle
     refine_args.weight_dict["user_plane_parallelity"] = user_plane_parallelity
