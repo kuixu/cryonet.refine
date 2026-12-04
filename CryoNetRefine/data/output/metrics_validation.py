@@ -178,12 +178,14 @@ def compute_qscore_chimerax(
     resolution: float,
     sigma: float = 0.4,
     chimerax_cmd: str | None = None,
-    timeout_sec: int = 600,
+    timeout_sec: float | None = None,
 ) -> float:
     """
     Run ChimeraX qscore (headless) and return overall mean Q-Score.
     Uses module-level chimerax_cmd/chimerax_env if not passed.
     If chimerax_env is set, runs `source chimerax_env && chimerax_cmd ...` before calling ChimeraX.
+    By default, wait as long as the ChimeraX process is still running. Callers
+    may pass an explicit timeout for diagnostics or controlled batch runs.
     Returns NaN if ChimeraX/qscore fails or output can't be parsed.
     """
     if chimerax_cmd is None:
