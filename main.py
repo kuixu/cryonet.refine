@@ -49,7 +49,7 @@ from CryoNetRefine.libs.density.density import DensityInfo
 from CryoNetRefine.model.model import CryoNetRefineModel
 from CryoNetRefine.model.engine import Engine, RefineArgs, set_seed
 from CryoNetRefine.data.write.utils import write_refined_structure
-from CryoNetRefine.assets import download_asset
+from CryoNetRefine.assets import download_asset, refine_checkpoint_path, refine_mols_dir
 warnings.filterwarnings("ignore", ".*that has Tensor Cores. To properly utilize them.*")
 
 
@@ -62,18 +62,18 @@ def ensure_checkpoint(checkpoint: Optional[str]) -> Path:
     Returns:
         Path to checkpoint file
     """
+    project_root = Path(__file__).resolve().parent
+    default_checkpoint = refine_checkpoint_path(project_root)
+
     # Determine checkpoint path
     if checkpoint is None:
-        # Use default location in params directory
-        params_dir = Path(__file__).resolve().parent / "params"
-        checkpoint_path = params_dir / "CryoNet.Refine_model.pt"
+        checkpoint_path = default_checkpoint
  
     else:
         checkpoint_path = Path(checkpoint)
     
     # Keep an explicitly supplied, nonempty custom checkpoint. For the default
     # checkpoint, verify its hash and download from the next source if needed.
-    default_checkpoint = Path(__file__).resolve().parent / "params" / "CryoNet.Refine_model.pt"
     if checkpoint_path != default_checkpoint and checkpoint_path.is_file() and checkpoint_path.stat().st_size > 0:
         return checkpoint_path
     checkpoint_path = download_asset("CryoNet.Refine_model.pt", default_checkpoint)
@@ -437,7 +437,7 @@ def refine(
         resolution=resolution,
         enable_progress=progress,
     )
-    mol_dir = Path(__file__).resolve().parent / "CryoNetRefine" / "data" / "mols"
+    mol_dir = refine_mols_dir(Path(__file__).resolve().parent)
     mol_dir = ensure_mols_dir(mol_dir)
     # Load processed data !!
     processed_dir = out_dir / f"processed_{data_stem}"

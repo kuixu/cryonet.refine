@@ -116,6 +116,19 @@ class AssetDownloadTests(unittest.TestCase):
             "https://second.invalid/CryoNet.Refine_model.pt",
         ])
 
+    def test_shared_asset_directory_overrides_project_local_defaults(self):
+        project_root = self.directory / "project"
+        shared_root = self.directory / "shared-assets"
+        with patch.dict(os.environ, {"CRYONET_REFINE_ASSET_DIR": str(shared_root)}):
+            self.assertEqual(assets.refine_checkpoint_path(project_root), shared_root / "CryoNet.Refine_model.pt")
+            self.assertEqual(assets.refine_mols_dir(project_root), shared_root / "mols")
+
+    def test_project_local_asset_defaults_remain_available(self):
+        project_root = self.directory / "project"
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(assets.refine_checkpoint_path(project_root), project_root / "params" / "CryoNet.Refine_model.pt")
+            self.assertEqual(assets.refine_mols_dir(project_root), project_root / "CryoNetRefine" / "data" / "mols")
+
 
 if __name__ == "__main__":
     unittest.main()

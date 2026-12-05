@@ -33,6 +33,22 @@ ASSET_SHA256 = {
 }
 
 
+def refine_checkpoint_path(project_root: Path) -> Path:
+    """Return the configured checkpoint path, preserving project-local defaults."""
+    shared_root = os.environ.get("CRYONET_REFINE_ASSET_DIR", "").strip()
+    if shared_root:
+        return Path(shared_root).expanduser() / "CryoNet.Refine_model.pt"
+    return Path(project_root) / "params" / "CryoNet.Refine_model.pt"
+
+
+def refine_mols_dir(project_root: Path) -> Path:
+    """Return the configured molecule library path."""
+    shared_root = os.environ.get("CRYONET_REFINE_ASSET_DIR", "").strip()
+    if shared_root:
+        return Path(shared_root).expanduser() / "mols"
+    return Path(project_root) / "CryoNetRefine" / "data" / "mols"
+
+
 def asset_urls(name: str) -> tuple[str, ...]:
     """Return ordered URLs for a known asset (first successful source wins)."""
     if name == "mols.tar":
