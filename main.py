@@ -431,6 +431,10 @@ def refine(
     out_dir = Path(out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
     data = check_inputs(data)
+    import tempfile
+    from CryoNetRefine.data.parse.cif_compat import remove_redundant_struct_asym
+    cif_temp_dir = tempfile.TemporaryDirectory(prefix="cryonet_cif_")
+    data = [remove_redundant_struct_asym(p, Path(cif_temp_dir.name) / p.name) for p in data]
     validate_inputs(
         input_path=data,
         target_density=target_density,
