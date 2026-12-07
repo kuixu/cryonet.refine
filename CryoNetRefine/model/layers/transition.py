@@ -1,8 +1,52 @@
+import os
 from typing import Optional
 
+import torch
 from torch import Tensor, nn
 
 import CryoNetRefine.model.layers.initialize as init
+
+
+def transition_row_chunk_size(training: bool) -> Optional[int]:
+    """Return an optional eval-time pair-transition row chunk size."""
+    if training:
+        return None
+
+    configured = os.environ.get("CRYONET_REFINE_TRANSITION_CHUNK_SIZE", "").strip()
+    if not configured:
+        return None
+    try:
+        chunk_size = int(configured)
+    except ValueError as exc:
+        raise ValueError(
+            "CRYONET_REFINE_TRANSITION_CHUNK_SIZE must be a positive integer"
+        ) from exc
+    if chunk_size <= 0:
+        raise ValueError(
+            "CRYONET_REFINE_TRANSITION_CHUNK_SIZE must be a positive integer"
+        )
+    return chunk_size
+
+
+def add_pair_transition_residual(
+    z: Tensor,
+    transition: "Transition",
+    training: bool,
+) -> Tensor:
+    """Add a pair transition in bounded rows for explicit low-memory runs."""
+    chunk_size = transition_row_chunk_size(training)
+    if chunk_size is None:
+        return z + transition(z)
+    if torch.is_grad_enabled() and z.requires_grad:
+        raise RuntimeError(
+            "Chunked pair transition requires the eval-time no-grad path"
+        )
+
+    for start in range(0, z.shape[1], chunk_size):
+        end = min(z.shape[1], start + chunk_size)
+        z_chunk = z[:, start:end]
+        z_chunk.add_(transition(z_chunk))
+    return z
 
 
 class Transition(nn.Module):

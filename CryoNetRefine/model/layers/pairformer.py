@@ -1,3 +1,4 @@
+import os
 from typing import Optional
 
 import torch
@@ -6,7 +7,11 @@ from torch import Tensor, nn
 from CryoNetRefine.data import const
 from CryoNetRefine.model.layers.attention import AttentionPairBias
 from CryoNetRefine.model.layers.dropout import get_dropout_mask
-from CryoNetRefine.model.layers.transition import Transition
+from CryoNetRefine.model.layers.transition import (
+    Transition,
+    add_pair_transition_residual,
+    transition_row_chunk_size,
+)
 from CryoNetRefine.model.layers.triangular_attention.attention import (
     TriangleAttentionEndingNode,
     TriangleAttentionStartingNode,
@@ -15,6 +20,68 @@ from CryoNetRefine.model.layers.triangular_mult import (
     TriangleMultiplicationIncoming,
     TriangleMultiplicationOutgoing,
 )
+
+
+def _triangle_attention_chunk_size(z: Tensor, training: bool) -> Optional[int]:
+    """Return the eval-time triangle-attention chunk size.
+
+    Large full-complex crops can sit very close to an 80 GB GPU's memory limit.
+    A smaller chunk performs the same attention calculation in more pieces and
+    lowers peak memory without changing the model's crop size.
+    """
+    if training:
+        return None
+
+    configured = os.environ.get("CRYONET_REFINE_TRI_ATTN_CHUNK_SIZE", "").strip()
+    if configured:
+        try:
+            chunk_size = int(configured)
+        except ValueError as exc:
+            raise ValueError(
+                "CRYONET_REFINE_TRI_ATTN_CHUNK_SIZE must be a positive integer"
+            ) from exc
+        if chunk_size <= 0:
+            raise ValueError(
+                "CRYONET_REFINE_TRI_ATTN_CHUNK_SIZE must be a positive integer"
+            )
+        return chunk_size
+
+    if z.shape[1] > const.chunk_size_threshold:
+        return 128
+    return 512
+
+
+def _transition_chunk_size(training: bool) -> Optional[int]:
+    return transition_row_chunk_size(training)
+
+
+def _add_pair_transition(
+    z: Tensor,
+    transition: Transition,
+    training: bool,
+) -> Tensor:
+    return add_pair_transition_residual(z, transition, training)
+
+
+def _triangle_multiplication_chunk_size(training: bool) -> Optional[int]:
+    """Return an optional eval-time triangle-multiplication row chunk size."""
+    if training:
+        return None
+
+    configured = os.environ.get("CRYONET_REFINE_TRI_MUL_CHUNK_SIZE", "").strip()
+    if not configured:
+        return None
+    try:
+        chunk_size = int(configured)
+    except ValueError as exc:
+        raise ValueError(
+            "CRYONET_REFINE_TRI_MUL_CHUNK_SIZE must be a positive integer"
+        ) from exc
+    if chunk_size <= 0:
+        raise ValueError(
+            "CRYONET_REFINE_TRI_MUL_CHUNK_SIZE must be a positive integer"
+        )
+    return chunk_size
 
 def log_cuda_mem(tag: str):
     if torch.cuda.is_available():
@@ -81,12 +148,18 @@ class PairformerLayer(nn.Module):
         # Compute pairwise stack
         dropout = get_dropout_mask(self.dropout, z, self.training)
         z = z + dropout * self.tri_mul_out(
-            z, mask=pair_mask, use_kernels=use_cuequiv_mul or use_kernels
+            z,
+            mask=pair_mask,
+            use_kernels=use_cuequiv_mul or use_kernels,
+            chunk_size=_triangle_multiplication_chunk_size(self.training),
         )
 
         dropout = get_dropout_mask(self.dropout, z, self.training)
         z = z + dropout * self.tri_mul_in(
-            z, mask=pair_mask, use_kernels=use_cuequiv_mul or use_kernels
+            z,
+            mask=pair_mask,
+            use_kernels=use_cuequiv_mul or use_kernels,
+            chunk_size=_triangle_multiplication_chunk_size(self.training),
         )
 
         dropout = get_dropout_mask(self.dropout, z, self.training)
@@ -105,7 +178,7 @@ class PairformerLayer(nn.Module):
             use_kernels=use_cuequiv_attn or use_kernels,
         )
 
-        z = z + self.transition_z(z)
+        z = _add_pair_transition(z, self.transition_z, self.training)
 
         # Compute sequence stack
         with torch.autocast("cuda", enabled=False):
@@ -182,13 +255,7 @@ class PairformerModule(nn.Module):
             Whether to use kernels.
 
         """
-        if not self.training:
-            if z.shape[1] > const.chunk_size_threshold:
-                chunk_size_tri_attn = 128
-            else:
-                chunk_size_tri_attn = 512
-        else:
-            chunk_size_tri_attn = None
+        chunk_size_tri_attn = _triangle_attention_chunk_size(z, self.training)
 
         for layer in self.layers:
             if self.activation_checkpointing and self.training:
@@ -253,13 +320,19 @@ class PairformerNoSeqLayer(nn.Module):
         # tri_mul_out
         dropout = get_dropout_mask(self.dropout, z, self.training)
         z = z + dropout * self.tri_mul_out(
-            z, mask=pair_mask, use_kernels=use_cuequiv_mul or use_kernels
+            z,
+            mask=pair_mask,
+            use_kernels=use_cuequiv_mul or use_kernels,
+            chunk_size=_triangle_multiplication_chunk_size(self.training),
         )
 
         # tri_mul_in
         dropout = get_dropout_mask(self.dropout, z, self.training)
         z = z + dropout * self.tri_mul_in(
-            z, mask=pair_mask, use_kernels=use_cuequiv_mul or use_kernels
+            z,
+            mask=pair_mask,
+            use_kernels=use_cuequiv_mul or use_kernels,
+            chunk_size=_triangle_multiplication_chunk_size(self.training),
         )
 
         # tri_att_start
@@ -281,7 +354,7 @@ class PairformerNoSeqLayer(nn.Module):
         )
 
         # transition
-        z = z + self.transition_z(z)
+        z = _add_pair_transition(z, self.transition_z, self.training)
         return z
 
 
@@ -324,13 +397,7 @@ class PairformerNoSeqModule(nn.Module):
         pair_mask: Tensor,
         use_kernels: bool = False,
     ) -> Tensor:
-        if not self.training:
-            if z.shape[1] > const.chunk_size_threshold:
-                chunk_size_tri_attn = 128
-            else:
-                chunk_size_tri_attn = 512
-        else:
-            chunk_size_tri_attn = None
+        chunk_size_tri_attn = _triangle_attention_chunk_size(z, self.training)
         for layer in self.layers:
             if self.activation_checkpointing and self.training:
                 z = torch.utils.checkpoint.checkpoint(

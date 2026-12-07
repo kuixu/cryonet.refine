@@ -4,6 +4,72 @@ from torch import Tensor, nn
 from CryoNetRefine.model.layers import initialize as init
 
 
+def _chunked_input_projections(module, x: Tensor, mask: Tensor, chunk_size: int):
+    """Build gated triangle inputs without materializing 2*D full tensors."""
+    dim = x.shape[-1]
+    a = torch.empty((*x.shape[:-1], dim), dtype=torch.float32, device=x.device)
+    b = torch.empty_like(a)
+    mask = mask.unsqueeze(-1)
+
+    for start in range(0, x.shape[1], chunk_size):
+        end = min(x.shape[1], start + chunk_size)
+        x_chunk = module.norm_in(x[:, start:end])
+        mask_chunk = mask[:, start:end]
+
+        p = module.p_in(x_chunk)[..., :dim]
+        g = module.g_in(x_chunk)[..., :dim]
+        g.sigmoid_()
+        p.mul_(g).mul_(mask_chunk)
+        a[:, start:end].copy_(p)
+
+        p = module.p_in(x_chunk)[..., dim:]
+        g = module.g_in(x_chunk)[..., dim:]
+        g.sigmoid_()
+        p.mul_(g).mul_(mask_chunk)
+        b[:, start:end].copy_(p)
+
+    return a, b
+
+
+def _chunked_output_gate(module, triangle: Tensor, x: Tensor, chunk_size: int):
+    """Apply the output projection and gate in-place by pair-row chunks."""
+    for start in range(0, x.shape[1], chunk_size):
+        end = min(x.shape[1], start + chunk_size)
+        triangle_chunk = triangle[:, start:end]
+        projected = module.p_out(module.norm_out(triangle_chunk))
+        x_chunk = module.norm_in(x[:, start:end])
+        gate = module.g_out(x_chunk)
+        gate.sigmoid_()
+        projected.mul_(gate)
+        triangle[:, start:end].copy_(projected)
+    return triangle
+
+
+def _chunked_triangle_product(
+    a: Tensor,
+    right: Tensor,
+    chunk_size: int,
+    *,
+    outgoing: bool,
+):
+    """Evaluate the triangle contraction in bounded output-row chunks."""
+    triangle = torch.empty_like(a)
+    batch, channels, inner, columns = right.shape
+    right_bmm = right.reshape(batch * channels, inner, columns)
+    for start in range(0, a.shape[1], chunk_size):
+        end = min(a.shape[1], start + chunk_size)
+        if outgoing:
+            left = a[:, start:end].permute(0, 3, 1, 2).contiguous()
+        else:
+            left = a[:, :, start:end].permute(0, 3, 2, 1).contiguous()
+        rows = left.shape[2]
+        left_bmm = left.reshape(batch * channels, rows, inner)
+        product = torch.bmm(left_bmm, right_bmm)
+        product = product.reshape(batch, channels, rows, columns).permute(0, 2, 3, 1)
+        triangle[:, start:end].copy_(product)
+    return triangle
+
+
 @torch.compiler.disable
 def kernel_triangular_mult(
     x,
@@ -74,7 +140,13 @@ class TriangleMultiplicationOutgoing(nn.Module):
         init.final_init_(self.p_out.weight)
         init.gating_init_(self.g_out.weight)
 
-    def forward(self, x: Tensor, mask: Tensor, use_kernels: bool = False) -> Tensor:
+    def forward(
+        self,
+        x: Tensor,
+        mask: Tensor,
+        use_kernels: bool = False,
+        chunk_size: int | None = None,
+    ) -> Tensor:
         """Perform a forward pass.
 
         Parameters
@@ -113,6 +185,16 @@ class TriangleMultiplicationOutgoing(nn.Module):
                 g_out_weight=self.g_out.weight,
                 eps=1e-5,
             )
+
+        if chunk_size is not None and not self.training:
+            a, b = _chunked_input_projections(self, x, mask, chunk_size)
+            right = b.permute(0, 3, 2, 1).contiguous()
+            del b
+            triangle = _chunked_triangle_product(
+                a, right, chunk_size, outgoing=True
+            )
+            del a, right
+            return _chunked_output_gate(self, triangle, x, chunk_size)
 
         # Input gating: D -> D
         x = self.norm_in(x)
@@ -168,7 +250,13 @@ class TriangleMultiplicationIncoming(nn.Module):
         init.final_init_(self.p_out.weight)
         init.gating_init_(self.g_out.weight)
 
-    def forward(self, x: Tensor, mask: Tensor, use_kernels: bool = False) -> Tensor:
+    def forward(
+        self,
+        x: Tensor,
+        mask: Tensor,
+        use_kernels: bool = False,
+        chunk_size: int | None = None,
+    ) -> Tensor:
         """Perform a forward pass.
 
         Parameters
@@ -201,6 +289,16 @@ class TriangleMultiplicationIncoming(nn.Module):
                 g_out_weight=self.g_out.weight,
                 eps=1e-5,
             )
+
+        if chunk_size is not None and not self.training:
+            a, b = _chunked_input_projections(self, x, mask, chunk_size)
+            right = b.permute(0, 3, 1, 2).contiguous()
+            del b
+            triangle = _chunked_triangle_product(
+                a, right, chunk_size, outgoing=False
+            )
+            del a, right
+            return _chunked_output_gate(self, triangle, x, chunk_size)
 
         # Input gating: D -> D
         x = self.norm_in(x)

@@ -9,7 +9,10 @@ from torch.nn import Linear, Module, ModuleList
 from torch.nn.functional import one_hot
 
 import CryoNetRefine.model.layers.initialize as init
-from CryoNetRefine.model.layers.transition import Transition
+from CryoNetRefine.model.layers.transition import (
+    Transition,
+    add_pair_transition_residual,
+)
 from CryoNetRefine.model.modules.transformers import AtomTransformer
 from CryoNetRefine.model.modules.utils import LinearNoBias
 
@@ -212,7 +215,7 @@ class PairwiseConditioning(Module):
         z = self.dim_pairwise_init_proj(z)
 
         for transition in self.transitions:
-            z = transition(z) + z
+            z = add_pair_transition_residual(z, transition, self.training)
 
         return z
 

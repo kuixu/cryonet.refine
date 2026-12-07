@@ -34,6 +34,20 @@ def _detach_metric_dict(metric_dict):
     return detached
 
 
+def _crop_feature_token_limit(max_tokens: int, actual_tokens: int):
+    """Choose featurizer padding while preserving max_tokens as a crop limit."""
+    configured = os.environ.get(
+        "CRYONET_REFINE_DYNAMIC_TOKEN_PADDING", ""
+    ).strip().lower()
+    if configured in ("", "0", "false", "no", "off"):
+        return max_tokens if max_tokens > 0 else None
+    if configured not in ("1", "true", "yes", "on"):
+        raise ValueError(
+            "CRYONET_REFINE_DYNAMIC_TOKEN_PADDING must be a boolean value"
+        )
+    return actual_tokens
+
+
 def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
@@ -243,7 +257,9 @@ class Engine:
             random=random_state,
             molecules=self.crop_first_molecules,
             max_atoms=None,
-            max_tokens=self.max_tokens if self.max_tokens > 0 else None,
+            max_tokens=_crop_feature_token_limit(
+                self.max_tokens, len(crop_token_indices_np)
+            ),
             compute_frames=True,
             override_method=self.crop_first_override_method,
         )
@@ -553,9 +569,14 @@ class Engine:
 
     def _cache_static_crop_features(self, s, z, diffusion_conditioning, s_inputs):
         """Store exact static crop features in host memory between recycles."""
+        cached_z = (
+            None
+            if diffusion_conditioning.get("token_trans_z") is not None
+            else z.detach().cpu()
+        )
         return {
             "s": s.detach().cpu(),
-            "z": z.detach().cpu(),
+            "z": cached_z,
             "diffusion_conditioning": self._move_diffusion_conditioning_to_cpu(
                 diffusion_conditioning
             ),
@@ -564,9 +585,10 @@ class Engine:
 
     def _load_static_crop_features(self, cached_features):
         """Load one crop's static features without changing dtype or values."""
+        cached_z = cached_features["z"]
         return (
             cached_features["s"].to(self.device),
-            cached_features["z"].to(self.device),
+            None if cached_z is None else cached_z.to(self.device),
             self._move_diffusion_conditioning_to_device(
                 cached_features["diffusion_conditioning"], self.device
             ),
@@ -674,7 +696,15 @@ class Engine:
                     s, z = model.pairformer_module(s, z, mask=mask, pair_mask=pair_mask, use_kernels=model.use_kernels)
                     
                 # Get diffusion conditioning
-                q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias = (
+                (
+                    q,
+                    c,
+                    to_keys,
+                    atom_enc_bias,
+                    atom_dec_bias,
+                    token_trans_bias,
+                    token_trans_z,
+                ) = (
                     model.diffusion_conditioning(
                         s_trunk=s,
                         z_trunk=z,
@@ -690,10 +720,12 @@ class Engine:
                     "atom_enc_bias": atom_enc_bias,
                     "atom_dec_bias": atom_dec_bias,
                     "token_trans_bias": token_trans_bias,
+                    "token_trans_z": token_trans_z,
                 }
                 self.crop_feature_cache[cache_key] = self._cache_static_crop_features(
                     s, z, diffusion_conditioning, s_inputs
                 )
+                z = None
         
         # Get actual model (handles DDP wrapping)
         model = self._get_model()

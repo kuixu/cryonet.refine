@@ -241,6 +241,11 @@ class CryoNetRefineModel(LightningModule):
             compile_score=compile_structure,
             **diffusion_process_args,
         )
+        object.__setattr__(
+            self.structure_module.score_model,
+            "_token_bias_projectors",
+            self.diffusion_conditioning.token_trans_proj_z,
+        )
         self.predict_bfactor = predict_bfactor
         if predict_bfactor:
             self.bfactor_module = BFactorModule(token_s, num_bins)

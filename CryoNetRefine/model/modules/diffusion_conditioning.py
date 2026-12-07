@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import torch
 from torch import nn
 from torch.nn import Module
@@ -8,6 +10,18 @@ from CryoNetRefine.model.modules.encoders import (
     AtomEncoder,
     PairwiseConditioning,
 )
+
+
+def lazy_token_bias_enabled() -> bool:
+    """Whether token-transformer pair bias should be projected per layer."""
+    configured = os.environ.get("CRYONET_REFINE_LAZY_TOKEN_BIAS", "").strip().lower()
+    if configured in ("", "0", "false", "no", "off"):
+        return False
+    if configured in ("1", "true", "yes", "on"):
+        return True
+    raise ValueError(
+        "CRYONET_REFINE_LAZY_TOKEN_BIAS must be a boolean value"
+    )
 
 
 class DiffusionConditioning(Module):
@@ -108,9 +122,22 @@ class DiffusionConditioning(Module):
             atom_dec_bias.append(layer(p))
         atom_dec_bias = torch.cat(atom_dec_bias, dim=-1)
 
-        token_trans_bias = []
-        for layer in self.token_trans_proj_z:
-            token_trans_bias.append(layer(z))
-        token_trans_bias = torch.cat(token_trans_bias, dim=-1)
+        if lazy_token_bias_enabled():
+            token_trans_bias = None
+            token_trans_z = z
+        else:
+            token_trans_bias = []
+            for layer in self.token_trans_proj_z:
+                token_trans_bias.append(layer(z))
+            token_trans_bias = torch.cat(token_trans_bias, dim=-1)
+            token_trans_z = None
 
-        return q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias
+        return (
+            q,
+            c,
+            to_keys,
+            atom_enc_bias,
+            atom_dec_bias,
+            token_trans_bias,
+            token_trans_z,
+        )

@@ -151,7 +151,15 @@ class DiffusionModule(Module):
         r_noisy_d = r_noisy.clone() if self.training else r_noisy.clone().detach()
         times_d = times.clone().detach()
         feats_d = deep_copy_tensors(feats)
-        diffusion_conditioning_d = deep_copy_tensors(diffusion_conditioning)
+        if diffusion_conditioning.get("token_trans_z") is not None:
+            diffusion_conditioning_d = {
+                key: value.detach()
+                if key == "token_trans_z" and isinstance(value, torch.Tensor)
+                else deep_copy_tensors(value)
+                for key, value in diffusion_conditioning.items()
+            }
+        else:
+            diffusion_conditioning_d = deep_copy_tensors(diffusion_conditioning)
         if self.activation_checkpointing and self.training:
             s, normed_fourier = torch.utils.checkpoint.checkpoint(
                 self.single_conditioner,
@@ -182,14 +190,23 @@ class DiffusionModule(Module):
         a = a + self.s_to_a_linear(s)
 
         mask = feats_d["token_pad_mask"].repeat_interleave(multiplicity, 0)
+        token_trans_z = diffusion_conditioning_d.get("token_trans_z")
+        if token_trans_z is None:
+            token_trans_bias = diffusion_conditioning_d["token_trans_bias"].float()
+            bias_projectors = None
+        else:
+            token_trans_bias = None
+            bias_projectors = getattr(self, "_token_bias_projectors", None)
+            if bias_projectors is None:
+                raise RuntimeError("Lazy token bias projectors were not bound")
         a = self.token_transformer(
             a,
             mask=mask.float(),
             s=s,
-            bias=diffusion_conditioning[
-                "token_trans_bias"
-            ].float(),  # note z is not expanded with multiplicity until after bias is computed
+            bias=token_trans_bias,
             multiplicity=multiplicity,
+            bias_source=token_trans_z,
+            bias_projectors=bias_projectors,
         )
         a = self.a_norm(a)
 

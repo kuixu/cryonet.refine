@@ -102,14 +102,23 @@ class DiffusionTransformer(Module):
         mask=None,  # Bool['b n'] | None = None
         to_keys=None,
         multiplicity=1,
+        bias_source=None,
+        bias_projectors=None,
     ):
-        if self.pair_bias_attn:
+        lazy_bias = bias_source is not None
+        if lazy_bias:
+            if bias_projectors is None or len(bias_projectors) != len(self.layers):
+                raise ValueError("Lazy token bias requires one projector per layer")
+        elif self.pair_bias_attn:
             B, N, M, D = bias.shape
             L = len(self.layers)
             bias = bias.view(B, N, M, L, D // L)
 
         for i, layer in enumerate(self.layers):
-            if self.pair_bias_attn:
+            if lazy_bias:
+                with torch.no_grad():
+                    bias_l = bias_projectors[i](bias_source)
+            elif self.pair_bias_attn:
                 bias_l = bias[:, :, :, i]
             else:
                 bias_l = None
