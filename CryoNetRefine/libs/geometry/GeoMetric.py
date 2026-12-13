@@ -1093,7 +1093,11 @@ class GeoMetric:
             cache_key = f"{pdb_path}_{pred_coords_unpad_tensor.shape[0]}"
 
         if cache_key in self._rmsd_failed_cache_keys:
-            return self._zero_bond_angle_losses(pred_coords_unpad_tensor, include_planarity)
+            raise RuntimeError(
+                f"GEOMETRY_RESTRAINT_SETUP_FAILED: previous setup failed for "
+                f"{pdb_path!s} (cache_key={cache_key!r}); refusing to continue "
+                "with disabled bond, angle or nonbonded restraints."
+            )
         
         cache_valid = (
             self._rmsd_cache_key == cache_key and 
@@ -1325,11 +1329,17 @@ class GeoMetric:
                 # print(f"💾 Cached GRM and atom mapping (key: {cache_key}), Time: {time.time() - start_time:.4f} seconds")
                 
             except Exception as e:
-                print(f"Warning: Error in RMSD calculation for {pdb_path}: {e}")
-                import traceback
-                traceback.print_exc()
                 self._rmsd_failed_cache_keys.add(cache_key)
-                return self._zero_bond_angle_losses(pred_coords_unpad_tensor, include_planarity)
+                # A partially built cache must never be reused after failure.
+                self._rmsd_cache_key = None
+                self._rmsd_grm_cache = None
+                self._rmsd_sites_cart_cache = None
+                self._rmsd_perm_tensor_cache = None
+                raise RuntimeError(
+                    f"GEOMETRY_RESTRAINT_SETUP_FAILED: {pdb_path!s} "
+                    f"(cache_key={cache_key!r}); bond, angle and nonbonded "
+                    "restraints could not be initialized. Refinement must stop."
+                ) from e
         else:
             # 🚀 Use cache
             grm = self._rmsd_grm_cache
