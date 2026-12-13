@@ -344,7 +344,14 @@ def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_roo
         coords_geo, seq_idx, res_mask, atom_mask_geo = adapter.convert(predicted_coords, feats)
         loss_dict , time_loss_dict = wrapper.compute(crop_idx, coords_geo, seq_idx,  atom_mask_geo, weights, output_path)
 
-    if weights.get("bond", 0.0) or weights.get("angle", 0.0) > 0.0:
+    # Bond, angle, and nonbonded losses share the proxy calculation below,
+    # but each term must remain independently switchable. In particular,
+    # disabling bond and angle must not silently disable nonbonded restraints.
+    if (
+        weights.get("bond", 0.0) > 0.0
+        or weights.get("angle", 0.0) > 0.0
+        or weights.get("nonbonded", 0.0) > 0.0
+    ):
         bond_angle_start_time = time.time()
 
         model_coord = predicted_coords[0]  # Take first model
