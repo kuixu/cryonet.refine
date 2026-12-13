@@ -77,7 +77,7 @@ def _adapter_convert(*args, **kwargs):
 
 namespace = {
     "time": time,
-    "os": SimpleNamespace(system=lambda command: 0),
+    "os": SimpleNamespace(system=lambda command: 0, remove=lambda path: None),
     "torch": SimpleNamespace(zeros=lambda *args, **kwargs: _Scalar(0.0)),
     "GeometricMetricWrapper": object,
     "GeometricAdapter": object,
