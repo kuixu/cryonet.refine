@@ -21,7 +21,8 @@ from CryoNetRefine.data.write.utils import write_refined_structure
 from CryoNetRefine.data.crop.molecule_aware import MoleculeTypeAwareSlidingWindowCropper
 from CryoNetRefine.model.model import CryoNetRefineModel
 from CryoNetRefine.loss.geometric import GeometricMetricWrapper, GeometricAdapter
-from CryoNetRefine.loss.loss import refine_loss
+from CryoNetRefine.loss.loss import refine_loss, probe_style_clash_loss
+from CryoNetRefine.loss.incremental_clash import IncrementalClash
 
 
 def _detach_metric_dict(metric_dict):
@@ -334,6 +335,12 @@ class Engine:
             )
         refined_coords = torch.zeros_like(self.global_template_coords_cache)
         self.final_global_refined_coords = self.global_template_coords_cache.clone()
+        # A new recycle resets the coordinates, so never reuse its pair sum.
+        self.incremental_clash = (
+            IncrementalClash(probe_style_clash_loss)
+            if os.environ.get("CRYONET_REFINE_INCREMENTAL_CLASH", "1") == "1"
+            else None
+        )
 
         loss_dict_list = []
         time_loss_dict_list = []
@@ -794,6 +801,12 @@ class Engine:
             index=index_tensor,
             src=src_tensor
         )
+        clash_cache = getattr(self, "incremental_clash", None)
+        global_clash_evaluator = None
+        if clash_cache is not None:
+            def global_clash_evaluator(coords, global_feats, **kwargs):
+                return clash_cache(coords, global_feats, crop_atom_mask_device,
+                                   activation=kwargs.get("activation", "softplus"))
         cc, total_loss, loss_dict , time_loss_dict = refine_loss(
             crop_idx,
             predicted_coords,
@@ -807,6 +820,7 @@ class Engine:
             global_feats=self.global_feats,
             use_global_clash=getattr(self, "_use_global_clash_this_run", self.refine_args.use_global_clash),
             user_restraints=self.user_restraints,
+            global_clash_evaluator=global_clash_evaluator,
         )
 
         # Debug: Print crop loss info

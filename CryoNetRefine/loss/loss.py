@@ -320,7 +320,7 @@ def probe_style_clash_loss(
     return clashscore, soft_n_clashes_final
 
 
-def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_root=None, top8000_path=None, data_dir=None, geometric_adapter=None, geometric_wrapper=None, weights=None, is_nucleic_acid=False, final_global_refined_coords=None, global_feats=None, use_global_clash=False, clash_activation="softplus"):
+def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_root=None, top8000_path=None, data_dir=None, geometric_adapter=None, geometric_wrapper=None, weights=None, is_nucleic_acid=False, final_global_refined_coords=None, global_feats=None, use_global_clash=False, clash_activation="softplus", global_clash_evaluator=None):
     """
     Compute geometric losses via simplified wrapper.
     Returns (loss_dict)
@@ -402,7 +402,7 @@ def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_roo
     if weights.get("clash", 0.0) > 0.0:
         clash_start_time = time.time()
         if use_global_clash:
-            clashscore, _ = probe_style_clash_loss(
+            clashscore, _ = (global_clash_evaluator or probe_style_clash_loss)(
                 final_global_refined_coords,  # [B, N, 3]
                 global_feats,
                 clash_cutoff=-0.4,
@@ -443,6 +443,7 @@ def refine_loss(
     global_feats=None,
     use_global_clash=None,
     user_restraints: ResolvedUserRestraints | None = None,
+    global_clash_evaluator=None,
 ):
     device = predicted_coords.device
     weights = args.weight_dict
@@ -500,6 +501,7 @@ def refine_loss(
             global_feats=global_feats,
             use_global_clash=use_global_clash,
             clash_activation=getattr(args, "clash_activation", "softplus"),
+            global_clash_evaluator=global_clash_evaluator,
         )
         # Expose each component with weights
         for name, value in geo_losses.items():
