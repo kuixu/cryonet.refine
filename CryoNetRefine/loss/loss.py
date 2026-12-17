@@ -362,7 +362,9 @@ def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_roo
 
     bonded_geometry_enabled = bool(weights.get("bond", 0.0) or weights.get("angle", 0.0) > 0.0)
     planarity_enabled = weights.get("planarity", 0.0) > 0.0
-    if bonded_geometry_enabled or planarity_enabled:
+    nonbonded_enabled = weights.get("nonbonded", 0.0) > 0.0
+    # Keep nonbonded independently switchable, including when bond and angle are disabled.
+    if bonded_geometry_enabled or nonbonded_enabled or planarity_enabled:
         bond_angle_start_time = time.time()
 
         model_coord = predicted_coords[0]  # Take first model
@@ -381,7 +383,7 @@ def compute_geometric_losses(crop_idx, predicted_coords, feats, device, geom_roo
         result = gm.compute_bond_angle_rmsd_from_pdb(
             output_path, pred_coords_unpad_tensor, cache_key=cache_key, **geometry_options
         )
-        if bonded_geometry_enabled:
+        if bonded_geometry_enabled or nonbonded_enabled:
             loss_dict["nonbonded"] = result["nonbonded_loss"]
         if weights.get("bond", 0.0) > 0.0:
             loss_dict["bond"] = result["bond_rmsd"]
