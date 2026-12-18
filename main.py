@@ -311,6 +311,8 @@ def report_restraint_deviation(
 @click.option("--target_density", multiple=True, type=click.Path(exists=True), help="Target density map (.mrc file)", default=None)
 @click.option("--resolution", multiple=True, type=float, help="Resolution for density map operations", default=None)
 @click.option("--max_tokens", type=int, help="Maximum number of tokens for cropping (0 to disable)", default=512)
+@click.option("--gpus", type=click.IntRange(min=1), default=1, show_default=True,
+              help="GPUs for warm crop prediction; global losses and updates retain crop order.")
 @click.option("--gamma_0", type=float, help="Gamma 0 parameter", default=-0.5)
 @click.option("--recycles", type=int, help="Number of refinement recycles", default=300)
 @click.option("--enable_cropping", is_flag=True, help="Enable cropping for large structures", default=True)
@@ -389,6 +391,7 @@ def refine(
     target_density: Optional[tuple] = None,
     resolution: Optional[tuple] = None,
     max_tokens: int = 512,
+    gpus: int = 1,
     recycles: int = 300,
     gamma_0: float = -0.5,
     enable_cropping: bool = True,
@@ -556,6 +559,7 @@ def refine(
         max_tokens=max_tokens,
         enable_cropping=enable_cropping,
         pdb_id=pdb_id,  
+        gpu_count=gpus,
     )
     tokenizer = BoltzTokenizer()
     canonicals = load_canonicals(mol_dir)

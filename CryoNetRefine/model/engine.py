@@ -81,6 +81,7 @@ class Engine:
         max_tokens: int = 1024,
         enable_cropping: bool = True,
         pdb_id: str = None, 
+        gpu_count: int = 1,
     ):
         self.model = model
         self.refine_args = refine_args
@@ -90,6 +91,13 @@ class Engine:
         self.max_tokens = max_tokens
         self.enable_cropping = enable_cropping
         self.pdb_id = pdb_id
+        self.gpu_count = int(gpu_count)
+        self._multi_gpu_runner = None
+        if self.gpu_count < 1:
+            raise ValueError("gpu_count must be positive")
+        if self.gpu_count > 1:
+            if torch.device(device).type != "cuda" or self.gpu_count > torch.cuda.device_count():
+                raise ValueError("Requested GPU count exceeds the visible CUDA devices")
         self.final_global_refined_coords = None
         self.global_feats = None
         self.crop_first_tokenized = None
@@ -226,6 +234,9 @@ class Engine:
         featurizer: BoltzFeaturizer | None = None,
     ) -> None:
         """Attach crop-first inputs so crops are featurized on demand."""
+        if getattr(self, "_multi_gpu_runner", None) is not None:
+            self._multi_gpu_runner.close()
+            self._multi_gpu_runner = None
         self.crop_first_tokenized = tokenized
         self.crop_first_molecules = molecules
         self.crop_first_record = record
@@ -344,6 +355,22 @@ class Engine:
 
         loss_dict_list = []
         time_loss_dict_list = []
+
+        # Build the first recycle's caches in the original RNG and crop order.
+        # Warm prediction can then run concurrently without changing featurization.
+        if getattr(self, "gpu_count", 1) > 1 and iteration > 0:
+            from CryoNetRefine.model.multi_gpu import MultiGPUCrops
+            if self._multi_gpu_runner is None:
+                self._multi_gpu_runner = MultiGPUCrops(self, self.gpu_count, target_density)
+            try:
+                return self._multi_gpu_runner.step(
+                    batch, all_crops, target_density, iteration, data_dir, out_dir
+                )
+            except BaseException:
+                self._multi_gpu_runner.close()
+                self._multi_gpu_runner = None
+                self.optimizer.zero_grad(set_to_none=True)
+                raise
         
         # GPU mem
         for crop_idx, crop_info in enumerate(all_crops):
@@ -604,6 +631,16 @@ class Engine:
 
     def refine_step_single_crop(self, crop_batch, target_density=None, iteration=0, data_dir=None, out_dir=None, crop_idx=0, crop_atom_mask=None):
         """Perform refinement on a single crop."""
+        predicted_coords, atom_radius_weights, start_time = self.predict_single_crop(
+            crop_batch, target_density, iteration, crop_idx
+        )
+        return self.score_single_crop(
+            predicted_coords, atom_radius_weights, crop_batch, target_density,
+            iteration, data_dir, out_dir, crop_idx, crop_atom_mask, start_time
+        )
+
+    def predict_single_crop(self, crop_batch, target_density=None, iteration=0, crop_idx=0):
+        """Predict coordinates without touching the ordered global assembly."""
         start_time = time.time()
         # Move only this crop's tensors to the target device.
         # This avoids putting the whole batch on GPU at once.
@@ -786,6 +823,15 @@ class Engine:
         #             "Check if input structure and density map are aligned.\n"
         #         )
         #     raise ValueError("Initial CC <= 0. Please check alignment of structure and density map.")
+        return predicted_coords, atom_radius_weights, start_time
+
+    def score_single_crop(self, predicted_coords, atom_radius_weights, crop_batch,
+                          target_density=None, iteration=0, data_dir=None, out_dir=None,
+                          crop_idx=0, crop_atom_mask=None, start_time=None):
+        """Apply global-coordinate updates and losses in canonical crop order."""
+        if start_time is None:
+            start_time = time.time()
+        feats = crop_batch
         crop_predicted_coords_global = predicted_coords[crop_batch['atom_pad_mask']]  # [N_crop_atoms, 3]
         crop_atom_mask_device = crop_atom_mask.to(self.device)  # [N_atoms]
         crop_atom_indices = torch.where(crop_atom_mask_device)[0]  # [N_crop_atoms] - indices in global tensor
@@ -1006,6 +1052,9 @@ class Engine:
             if self.patience_counter >= self.refine_args.early_stopping_patience:
                 print(f"Early stopping at iteration {iteration} (no improvement for {self.patience_counter} steps)")
                 break
+        if self._multi_gpu_runner is not None:
+            self._multi_gpu_runner.close()
+            self._multi_gpu_runner = None
         model = self._get_model()
         model.eval()  # Set back 
         
