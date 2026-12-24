@@ -805,6 +805,41 @@ def _write_vcx_from_metrics(vcx_path: str, pdb_id: str, metrics_dict: dict):
             f.write(line + "\n")
 
 
+def _author_chain_metrics(model_path, metrics):
+    """Count distinct author IDs, including nonprotein chains sharing no protein ID."""
+    import gemmi
+
+    try:
+        path = Path(model_path)
+        if path.suffix.lower() in {".cif", ".mmcif"}:
+            block = gemmi.cif.read(str(path)).sole_block()
+            ids = block.find_values("_atom_site.auth_asym_id")
+            if not len(ids) or any(value in {".", "?"} for value in ids):
+                raise ValueError("Missing author chain ID")
+            structure = gemmi.make_structure_from_block(block)
+        else:
+            structure = gemmi.read_structure(str(path), merge_chain_parts=False)
+        if len(structure) != 1:
+            raise ValueError("Expected a single model")
+        authors, proteins = set(), set()
+        for chain in structure[0]:
+            if not len(chain):
+                continue
+            if chain.name.strip() in {"", ".", "?"}:
+                raise ValueError("Missing author chain ID")
+            authors.add(chain.name)
+            if any(gemmi.find_tabulated_residue(r.name).is_amino_acid() for r in chain):
+                proteins.add(chain.name)
+        if not authors:
+            raise ValueError("Empty model")
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.warning("Cannot verify author chains for %s: %s", model_path, exc)
+        return {}
+    return dict(chains=len(authors), author_chain_ids=len(authors),
+                protein_chains=len(proteins),
+                phenix_chains=metrics.get("phenix_chains", metrics.get("chains")))
+
+
 def _needs_vcx_update(vcx_path: str) -> bool:
     # Missing or contains "None" -> rebuild
     if is_none_vcx(vcx_path):
@@ -953,9 +988,8 @@ def run_validation(map_path: str, pdb_path: str, r: float, metrics_key: str = "m
     #     else:
     #         logger.warning(f"Failed to convert {pdb_path} to CIF, using original file")
 
-    # log_path=pdb_path.replace(".pdb", ".vc")
-    log_path = pdb_path.replace(".pdb", ".vc").replace(".cif", ".vc")
-    vcx_path = log_path.replace(".vc", ".vcx")
+    log_path = str(Path(pdb_path).with_suffix(".vc"))
+    vcx_path = str(Path(pdb_path).with_suffix(".vcx"))
     vc_incomplete = False
     if os.path.exists(log_path):
         try:
@@ -1101,8 +1135,17 @@ def run_validation(map_path: str, pdb_path: str, r: float, metrics_key: str = "m
         cs_dt = time.perf_counter() - cs_t0
         logger.info(f"CSscore for {emdb}: {cs:.4f} (time={cs_dt:.3f}s)")
         metrics_dict["CSscore"] = cs
+        metrics_dict.update(_author_chain_metrics(pdb_path, metrics_dict))
         _write_vcx_from_metrics(vcx_path, pdb_id=emdb, metrics_dict=metrics_dict)
         ret = 0
+    elif not need_vcx_update:
+        # Upgrade legacy reports without rerunning Phenix or ChimeraX.
+        cached = load_vcx_metrics(vcx_path)
+        if "author_chain_ids" not in cached:
+            counts = _author_chain_metrics(pdb_path, cached)
+            if counts:
+                record_id = Path(vcx_path).read_text().split()[0]
+                _write_vcx_from_metrics(vcx_path, record_id, {**cached, **counts})
 
     vcx2json(vcx_path, key=metrics_key)
     if ret == 0 and os.path.exists(log_path):
