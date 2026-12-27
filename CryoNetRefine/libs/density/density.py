@@ -482,6 +482,8 @@ class DensityInfo:
         m_box = torch.cat((mol_off, mol_off + m_whl))
         
         bb     = torch.stack((t_box,m_box)) 
+        if bb.device.type == "npu":
+            bb = bb.long()  # Ascend's max/min-with-index kernels do not accept int32.
         bl,_ = bb[:,:3].max(dim=0) 
         br,_ = bb[:,3:].min(dim=0) 
         nwhl   = br - bl 
@@ -522,6 +524,8 @@ class DensityInfo:
         m_whl = torch.tensor(m_s, device=device)
 
         bb     = torch.stack((tgt_off, msk_off))
+        if bb.device.type == "npu":
+            bb = bb.long()
         bmin,_ = bb[:,:3].max(dim=0)
 
         ww     = torch.stack((t_whl, m_whl))
@@ -564,6 +568,8 @@ class DensityInfo:
         m_whl = torch.tensor(box_max-box_min, device=device)
 
         bb     = torch.stack((tgt_off, box_min))
+        if bb.device.type == "npu":
+            bb = bb.long()
         bmin,_ = bb[:,:3].max(dim=0)
 
         ww     = torch.stack((t_whl, m_whl))
@@ -601,22 +607,22 @@ class DensityInfo:
     def save_mrc_new(map_path, data, offset=(0.0, 0.0, 0.0), apix=1.0, ispg=1, voxel_size_tensor=None): 
         from .mrc import write
         if isinstance(data, torch.Tensor):
-            if data.is_cuda:
+            if data.device.type != "cpu":
                 data= data.cpu()
             data = data.detach().numpy()
         if type(data[0,0,0])!=np.float32:
             data = data.astype(np.float32)
         
         if isinstance(offset, torch.Tensor):
-            if offset.is_cuda:
+            if offset.device.type != "cpu":
                 offset = offset.cpu()
             offset = offset.detach().numpy()
         if isinstance(apix, torch.Tensor):
-            if apix.is_cuda:
+            if apix.device.type != "cpu":
                 apix = apix.cpu()
             apix = apix.detach().numpy()
         if isinstance(voxel_size_tensor, torch.Tensor):
-            if voxel_size_tensor.is_cuda:
+            if voxel_size_tensor.device.type != "cpu":
                 voxel_size_tensor = voxel_size_tensor.cpu()
             voxel_size_tensor = voxel_size_tensor.detach().numpy()
 
@@ -626,18 +632,18 @@ class DensityInfo:
     def save_mrc(map_path, data, offset=(0.0, 0.0, 0.0), apix=1.0, ispg=1): 
         
         if isinstance(data, torch.Tensor):
-            if data.is_cuda:
+            if data.device.type != "cpu":
                 data= data.cpu()
             data = data.detach().numpy()
         if type(data[0,0,0])!=np.float32:
             data = data.astype(np.float32)
         
         if isinstance(offset, torch.Tensor):
-            if offset.is_cuda:
+            if offset.device.type != "cpu":
                 offset = offset.cpu()
             offset = offset.detach().numpy()
         if isinstance(apix, torch.Tensor):
-            if apix.is_cuda:
+            if apix.device.type != "cpu":
                 apix = apix.cpu()
             apix = apix.detach().numpy()[0]
         # print(voxel_size)

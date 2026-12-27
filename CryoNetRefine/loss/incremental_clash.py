@@ -19,6 +19,8 @@ def _pair_sum(x, y, ri, rj, res_i, res_j, chain_i, chain_j, diagonal, softplus):
         weight = weight * keep
     if diagonal:
         weight = weight.triu(1)
+    if weight.device.type == 'npu':
+        weight = weight.cpu()
     return weight.sum(dtype=torch.float64)
 
 
@@ -40,14 +42,19 @@ class IncrementalClash:
     def __init__(self, reference, chunk_size=None):
         self.reference = reference
         compile_enabled = os.environ.get('CRYONET_REFINE_COMPILE_CLASH', '0') == '1'
+        self.compile_enabled = compile_enabled
         self.chunk_size = (chunk_size if chunk_size is not None else int(os.environ.get(
             'CRYONET_REFINE_CLASH_TILE_SIZE', '4096' if compile_enabled else '1024')))
         if self.chunk_size < 1:
             raise ValueError('Clash tile size must be positive')
         self.previous = None
-        self.kernel = _compiled_pair_sum() if compile_enabled else _pair_sum
+        self.kernel = _pair_sum
 
     def _prepare(self, coords, feats):
+        # CUDA's opt-in compiler is not an NPU backend. Keep the same eager
+        # formula and CPU float64 accumulation on Ascend.
+        self.kernel = (_compiled_pair_sum() if self.compile_enabled and
+                       coords.device.type != 'npu' else _pair_sum)
         n = min(coords.shape[1], feats['atom_pad_mask'].shape[1],
                 feats['template_atom_present_mask'].numel())
         valid = (feats['atom_pad_mask'].reshape(-1)[:n].bool() &
@@ -78,6 +85,8 @@ class IncrementalClash:
         a = active.nonzero().flatten()
         b = (~active).nonzero().flatten()
         total = xyz.sum() * 0.0
+        if xyz.device.type == 'npu':
+            total = total.cpu().double()
         # Active-active pairs once, followed by active-background pairs once.
         for group, triangular in ((a, True), (b, False)):
             for i in range(0, len(a), self.chunk_size):
@@ -123,12 +132,12 @@ class IncrementalClash:
             # Computing old and new affected pairs loses its advantage here.
             score, count = self.reference(coords, feats, activation=activation)
             self.previous = xyz.detach().clone()
-            self.total = count.detach().double()
+            self.total = count.detach().cpu().double() if coords.device.type == 'npu' else count.detach().double()
             return score, count
         if self.previous is None:
             with torch.no_grad():
                 _, count = self.reference(coords, feats, activation=activation)
-                self.total = count.detach().double()
+                self.total = count.detach().cpu().double() if coords.device.type == 'npu' else count.detach().double()
             current = self._affected(xyz, active, activation)
             # Keep the reference value but use only the active-pair gradient.
             result = self.total + (current - current.detach())
@@ -137,5 +146,5 @@ class IncrementalClash:
             result = self.total + delta
         self.previous = xyz.detach().clone()
         self.total = result.detach()
-        count = result.float()
+        count = result.float().to(coords.device)
         return count * (1000.0 / max(len(self.indices), 1)), count

@@ -26,7 +26,11 @@ from pathlib import Path
 from typing import  Optional
 from dataclasses import asdict
 import numpy as np
+# CCTBX/RDKit must load before torch_npu's native libraries on Ascend hosts.
+from iotbx import pdb as _iotbx_pdb
+from rdkit import Chem as _rdkit_chem
 import torch
+from CryoNetRefine.accelerator import select_device
 from CryoNetRefine.data import const
 from CryoNetRefine.data.module.inference import prepare_inference_case
 from CryoNetRefine.data.feature.featurizer import BoltzFeaturizer
@@ -312,7 +316,9 @@ def report_restraint_deviation(
 @click.option("--resolution", multiple=True, type=float, help="Resolution for density map operations", default=None)
 @click.option("--max_tokens", type=int, help="Maximum number of tokens for cropping (0 to disable)", default=512)
 @click.option("--gpus", type=click.IntRange(min=1), default=1, show_default=True,
-              help="GPUs for warm crop prediction; global losses and updates retain crop order.")
+              help="Accelerators for warm crop prediction (NPUs with --npu); updates retain crop order.")
+@click.option("--npu", is_flag=True, default=False,
+              help="Use Ascend NPU via torch_npu instead of CUDA/CPU.")
 @click.option("--gamma_0", type=float, help="Gamma 0 parameter", default=-0.5)
 @click.option("--recycles", type=int, help="Number of refinement recycles", default=300)
 @click.option("--enable_cropping", is_flag=True, help="Enable cropping for large structures", default=True)
@@ -392,6 +398,7 @@ def refine(
     resolution: Optional[tuple] = None,
     max_tokens: int = 512,
     gpus: int = 1,
+    npu: bool = False,
     recycles: int = 300,
     gamma_0: float = -0.5,
     enable_cropping: bool = True,
@@ -428,7 +435,12 @@ def refine(
 ) -> None:
     """Run structure refinement with Boltz.""" 
     start_time = time.time()
-    set_seed(seed)
+    try:
+        device = select_device(npu=npu, count=gpus)
+    except (RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Refinement device: {device}; accelerator count: {gpus}")
+    set_seed(seed, device=device)
     data = Path(data).expanduser()
     data_stem = data.stem
     out_dir = Path(out_dir).expanduser()
@@ -448,7 +460,7 @@ def refine(
     mol_dir = ensure_mols_dir(mol_dir)
     # Load processed data !!
     processed_dir = out_dir / f"processed_{data_stem}"
-    if processed_dir.exists():
+    if processed_dir.exists() and str(processed_dir) != os.environ.get("CRYONET_VERIFIED_PROCESSED"):
         shutil.rmtree(processed_dir)
         click.echo(f"Removed intermediate directory: {processed_dir}")
     process_inputs(
@@ -482,7 +494,6 @@ def refine(
     checkpoint = ensure_checkpoint(checkpoint)
     data_dir = str(processed.template_dir)
     # Try loading directly to GPU if available
-    device = "cuda" if torch.cuda.is_available() else "cpu"
     model_module = CryoNetRefineModel.load_from_checkpoint(
         checkpoint,
         strict=False,

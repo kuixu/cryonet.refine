@@ -13,6 +13,8 @@ import gc
 from functools import partial
 import numpy as np
 import torch
+from CryoNetRefine.accelerator import device_api
+from CryoNetRefine.model.crop_store import file_backed
 from CryoNetRefine.data.feature.featurizer import BoltzFeaturizer
 from CryoNetRefine.data.const import atom_weight, atomic_to_symbol
 from CryoNetRefine.data.parse.restraints import ResolvedUserRestraints
@@ -23,6 +25,7 @@ from CryoNetRefine.model.model import CryoNetRefineModel
 from CryoNetRefine.loss.geometric import GeometricMetricWrapper, GeometricAdapter
 from CryoNetRefine.loss.loss import refine_loss, probe_style_clash_loss
 from CryoNetRefine.loss.incremental_clash import IncrementalClash
+from CryoNetRefine.loss.spatial_clash import SpatialClash
 
 
 def _detach_metric_dict(metric_dict):
@@ -49,12 +52,14 @@ def _crop_feature_token_limit(max_tokens: int, actual_tokens: int):
     return actual_tokens
 
 
-def set_seed(seed):
+def set_seed(seed, device=None):
     random.seed(seed)
     np.random.seed(seed)
     os.environ['PYTHONHASHSEED'] = str(seed)
     # torch seed init.
     torch.manual_seed(seed)
+    if device is not None and torch.device(device).type == 'npu':
+        torch.npu.manual_seed_all(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed(seed)
         torch.cuda.manual_seed_all(seed)
@@ -87,6 +92,7 @@ class Engine:
         self.refine_args = refine_args
         self.model_args = model_args
         self.device = device
+        self.accelerator = device_api(device)
         self.target_density = target_density
         self.max_tokens = max_tokens
         self.enable_cropping = enable_cropping
@@ -96,8 +102,8 @@ class Engine:
         if self.gpu_count < 1:
             raise ValueError("gpu_count must be positive")
         if self.gpu_count > 1:
-            if torch.device(device).type != "cuda" or self.gpu_count > torch.cuda.device_count():
-                raise ValueError("Requested GPU count exceeds the visible CUDA devices")
+            if self.accelerator is None or self.gpu_count > self.accelerator.device_count():
+                raise ValueError("Requested accelerator count exceeds the visible devices")
         self.final_global_refined_coords = None
         self.global_feats = None
         self.crop_first_tokenized = None
@@ -296,7 +302,7 @@ class Engine:
             "atom_mask": crop_atom_mask,
             "token_indices": global_token_indices,
         }
-        self.crop_batch_cache[crop_idx] = cached
+        self.crop_batch_cache[crop_idx] = file_backed(cached, f"batch {crop_idx}")
         return dict(crop_batch), crop_atom_mask, global_token_indices
 
     def _unpack_crop_info(self, crop_info):
@@ -347,8 +353,10 @@ class Engine:
         refined_coords = torch.zeros_like(self.global_template_coords_cache)
         self.final_global_refined_coords = self.global_template_coords_cache.clone()
         # A new recycle resets the coordinates, so never reuse its pair sum.
+        clash_type = (SpatialClash if os.environ.get("CRYONET_REFINE_SPATIAL_CLASH", "0") == "1"
+                      else IncrementalClash)
         self.incremental_clash = (
-            IncrementalClash(probe_style_clash_loss)
+            clash_type(probe_style_clash_loss)
             if os.environ.get("CRYONET_REFINE_INCREMENTAL_CLASH", "1") == "1"
             else None
         )
@@ -436,8 +444,8 @@ class Engine:
         if hasattr(self, 'crop_atom_types_cache'):
             self.crop_atom_types_cache.clear()
         
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        if self.accelerator is not None:
+            self.accelerator.empty_cache()
         gc.collect()
     
     def get_atom_types(self, crop_batch):
@@ -766,9 +774,8 @@ class Engine:
                     "token_trans_bias": token_trans_bias,
                     "token_trans_z": token_trans_z,
                 }
-                self.crop_feature_cache[cache_key] = self._cache_static_crop_features(
-                    s, z, diffusion_conditioning, s_inputs
-                )
+                cached_features = self._cache_static_crop_features(s, z, diffusion_conditioning, s_inputs)
+                self.crop_feature_cache[cache_key] = file_backed(cached_features, f"features {crop_idx}")
                 z = None
         
         # Get actual model (handles DDP wrapping)
@@ -985,8 +992,8 @@ class Engine:
         for iteration in range(self.refine_args.num_recycles):
             # Perform refinement step
             # start_time = time.time()
-            if torch.cuda.is_available():
-                torch.cuda.reset_peak_memory_stats()
+            if self.accelerator is not None:
+                self.accelerator.reset_peak_memory_stats(self.device)
             step_results = self.refine_step(batch, target_density, iteration, data_dir, out_dir)
             # print(f"Time taken for refine_step: {time.time() - start_time:.2f} seconds")
             # Track loss
@@ -1007,9 +1014,9 @@ class Engine:
             for k, v in time_loss_dict_ep.items():
                 time_line += f" {k}: {v:.3f} "
             print(time_line)
-            if torch.cuda.is_available():
-                peak_alloc_gb = torch.cuda.max_memory_allocated() / (1024 ** 3)
-                peak_reserved_gb = torch.cuda.max_memory_reserved() / (1024 ** 3)
+            if self.accelerator is not None:
+                peak_alloc_gb = self.accelerator.max_memory_allocated(self.device) / (1024 ** 3)
+                peak_reserved_gb = self.accelerator.max_memory_reserved(self.device) / (1024 ** 3)
                 overall_peak_alloc_gb = max(overall_peak_alloc_gb, peak_alloc_gb)
                 overall_peak_reserved_gb = max(overall_peak_reserved_gb, peak_reserved_gb)
 

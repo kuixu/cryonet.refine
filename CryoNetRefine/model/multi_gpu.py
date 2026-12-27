@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 
 import torch
+from CryoNetRefine.accelerator import device_api
 
 
 def move_tensors(value, device):
@@ -81,9 +82,12 @@ class MultiGPUCrops:
         validate_warm_model(engine._get_model())
         self.engine = engine
         primary = torch.device(engine.device)
-        primary_index = primary.index if primary.index is not None else torch.cuda.current_device()
-        indices = [primary_index] + [i for i in range(torch.cuda.device_count()) if i != primary_index]
-        self.devices = [torch.device("cuda", i) for i in indices[:count]]
+        self.accelerator = device_api(primary)
+        if self.accelerator is None:
+            raise ValueError("Parallel crop prediction requires CUDA or NPU devices")
+        primary_index = primary.index if primary.index is not None else self.accelerator.current_device()
+        indices = [primary_index] + [i for i in range(self.accelerator.device_count()) if i != primary_index]
+        self.devices = [torch.device(primary.type, i) for i in indices[:count]]
         if len(self.devices) != count:
             raise ValueError("Insufficient visible GPUs")
         self.workers = [engine]
@@ -112,7 +116,7 @@ class MultiGPUCrops:
 
     def _predict(self, slot, crop_batch, iteration, crop_idx):
         worker = self.workers[slot]
-        with torch.cuda.device(self.devices[slot]):
+        with self.accelerator.device(self.devices[slot]):
             return worker.predict_single_crop(
                 crop_batch, self.densities[slot], iteration, crop_idx
             )
@@ -122,11 +126,11 @@ class MultiGPUCrops:
 
         owner = self.engine
         primary = owner._get_model()
-        torch.cuda.synchronize(self.devices[0])
+        self.accelerator.synchronize(self.devices[0])
         synchronize_parameters(primary, [worker._get_model() for worker in self.workers[1:]])
         for device in self.devices:
-            torch.cuda.synchronize(device)
-            torch.cuda.reset_peak_memory_stats(device)
+            self.accelerator.synchronize(device)
+            self.accelerator.reset_peak_memory_stats(device)
         refined = torch.zeros_like(owner.global_template_coords_cache)
         losses, timings = [], []
         total = 0.0
@@ -180,8 +184,8 @@ class MultiGPUCrops:
             'gpu_count': len(self.devices), 'completed_recycles': iteration + 1,
             'seconds': time.monotonic() - started,
             'devices': [dict(device=str(device),
-                             peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
-                             peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
+                             peak_allocated_bytes=self.accelerator.max_memory_allocated(device),
+                             peak_reserved_bytes=self.accelerator.max_memory_reserved(device))
                         for device in self.devices],
         }
         print('Multi-GPU recycle:', owner.last_multi_gpu_stats, flush=True)

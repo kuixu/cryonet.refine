@@ -519,17 +519,23 @@ def refine_loss(
         nonbonded_w = float(weights.get("nonbonded", geom_weight))
         clash_w = float(weights.get("clash", geom_weight))
 
+        if predicted_coords.device.type == "npu":
+            # Preserve the float64 CPU geometry scalars; copies remain
+            # differentiable back to the NPU network.
+            total_loss = total_loss.cpu()
+            geo_losses = {name: value.cpu() for name, value in geo_losses.items()}
+
         total_loss = (
             total_loss
-            + rama_w * geo_losses.get("rama", torch.zeros((), device=device))
-            + rotamer_w * geo_losses.get("rotamer", torch.zeros((), device=device))
-            + cbeta_w * geo_losses.get("cbeta", torch.zeros((), device=device))
-            + bond_w * geo_losses.get("bond", torch.zeros((), device=device))
-            + angle_w * geo_losses.get("angle", torch.zeros((), device=device))
-            + planarity_w * geo_losses.get("planarity", torch.zeros((), device=device))
-            + ramaz_w * geo_losses.get("ramaz", torch.zeros((), device=device))
-            + nonbonded_w * geo_losses.get("nonbonded", torch.zeros((), device=device))
-            + clash_w * geo_losses.get("clash", torch.zeros((), device=device))
+            + rama_w * geo_losses.get("rama", torch.zeros((), device=total_loss.device))
+            + rotamer_w * geo_losses.get("rotamer", torch.zeros((), device=total_loss.device))
+            + cbeta_w * geo_losses.get("cbeta", torch.zeros((), device=total_loss.device))
+            + bond_w * geo_losses.get("bond", torch.zeros((), device=total_loss.device))
+            + angle_w * geo_losses.get("angle", torch.zeros((), device=total_loss.device))
+            + planarity_w * geo_losses.get("planarity", torch.zeros((), device=total_loss.device))
+            + ramaz_w * geo_losses.get("ramaz", torch.zeros((), device=total_loss.device))
+            + nonbonded_w * geo_losses.get("nonbonded", torch.zeros((), device=total_loss.device))
+            + clash_w * geo_losses.get("clash", torch.zeros((), device=total_loss.device))
         )
     if is_nucleic_acid:
         # For nucleic acid sequences, skip geometric losses but still populate loss_dict with zeros
@@ -549,6 +555,9 @@ def refine_loss(
     elif predicted_coords is not None:
         restraint_coords = predicted_coords
     user_losses = compute_user_restraint_losses(restraint_coords, user_restraints)
+    if predicted_coords.device.type == "npu":
+        total_loss = total_loss.cpu()
+        user_losses = {name: value.cpu() for name, value in user_losses.items()}
     user_bond_w = float(weights.get("user_bond", 0.0))
     user_angle_w = float(weights.get("user_angle", 0.0))
     user_plane_parallelity_w = float(weights.get("user_plane_parallelity", 0.0))

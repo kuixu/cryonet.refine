@@ -629,6 +629,10 @@ class GeoMetric:
         # aa_type = torch.clamp(self.prot.aatype, 0, 19).clone().detach().to(dtype=int)
         aa_type = self.prot.aatype.clone().detach().to(dtype=int)
         device = self.phi_psi.device
+        if device.type == "npu":
+            # RamaZ accumulates float64 scores; keep its autograd path on CPU
+            # because Ascend cannot represent double precision tensors.
+            device = torch.device("cpu")
         ss_types_res = self.get_secondary_structure_labels(output_path).to(device)
         means = self._ramaz_weighted_means
         stds = self._ramaz_weighted_stds
@@ -649,8 +653,8 @@ class GeoMetric:
 
         vmin=-178
         step=4
-        int_zsc=torch.zeros(self.prot_len-2,dtype=float,device=self.phi_psi.device)
-        phi_psi_angles=self.phi_psi
+        int_zsc=torch.zeros(self.prot_len-2,dtype=float,device=device)
+        phi_psi_angles=self.phi_psi.to(device)
         # Transfer values used only for Python control flow in bulk. Per-value
         # .item() calls serialize the GPU hundreds of times for every crop.
         phi_psi_control = phi_psi_angles.detach().cpu().tolist()
@@ -1349,6 +1353,11 @@ class GeoMetric:
             
             # print(f"🚀 Using cached GRM and atom mapping (key: {cache_key})")
         device = pred_coords_unpad_tensor.device
+        if device.type == "npu":
+            # Ascend does not support float64. Preserve restraint precision and
+            # its autograd edge by evaluating these small proxy arrays on CPU.
+            pred_coords_unpad_tensor = pred_coords_unpad_tensor.cpu()
+            device = pred_coords_unpad_tensor.device
         device_cache_key = (cache_key, str(device))
         device_tensors = self._rmsd_device_tensor_cache.get(device_cache_key)
         if device_tensors is None:

@@ -168,6 +168,7 @@ def _cpu_runner(monkeypatch, owner, count):
         monkeypatch.setattr(torch.cuda, name, lambda device: 0)
     runner = MultiGPUCrops.__new__(MultiGPUCrops)
     runner.engine = owner
+    runner.accelerator = torch.cuda
     runner.devices = [torch.device("cpu")] * count
     runner.workers = [owner]
     runner.densities = [None] * count

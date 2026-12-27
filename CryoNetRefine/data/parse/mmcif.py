@@ -823,6 +823,15 @@ def parse_polymer(  # noqa: C901, PLR0915, PLR0912
         ref_name_to_atom = {a.GetProp("name"): a for a in ref_mol.GetAtoms()}
         ref_atoms = [ref_name_to_atom[a] for a in const.ref_atoms[res_name]]
 
+        # OXT is outside the internal peptide atom template, but an observed
+        # terminal oxygen is part of the user's model. Retain its actual
+        # coordinates and CCD chemistry; never synthesize an absent OXT.
+        if polymer_type in (gemmi.PolymerType.PeptideL, gemmi.PolymerType.PeptideD):
+            if "OXT" in name_to_atom and "OXT" not in const.ref_atoms[res_name]:
+                if "OXT" not in ref_name_to_atom:
+                    raise ValueError(f"Observed OXT has no CCD reference in {res_name}")
+                ref_atoms.append(ref_name_to_atom["OXT"])
+
         # Check if this is the first residue (5'-terminal for DNA/RNA) and add OP3 atom
         is_first_residue = (j == 0)
         if is_first_residue and polymer_type in [gemmi.PolymerType.Dna, gemmi.PolymerType.Rna]:
